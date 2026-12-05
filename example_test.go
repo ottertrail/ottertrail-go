@@ -1,11 +1,13 @@
 package ottertrail_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ottertrail/ottertrail-go"
 )
@@ -40,4 +42,28 @@ func ExampleSignUserIDWithKey_errors() {
 		fmt.Println(err)
 	}
 	// Output: ottertrail: the user ID is not valid: it must not contain control characters
+}
+
+// Track reads the instance's address from OTTERTRAIL_HOST, and the project's
+// secret key from OTTERTRAIL_SECRET_KEY.
+func ExampleTrack() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	result, err := ottertrail.Track(ctx, []ottertrail.Event{{
+		Name:       "subscription_started",
+		UserID:     "42",
+		Path:       "/checkout",
+		Properties: map[string]any{"plan": "team", "seats": 5},
+	}}, ottertrail.Options{Release: "api@2.3.0"})
+	var trackErr *ottertrail.Error
+	switch {
+	case errors.As(err, &trackErr):
+		// The instance refused the events, or could not be reached.
+		log.Printf("Ottertrail: %d %s: %s", trackErr.StatusCode, trackErr.Code, trackErr.Message)
+	case err != nil:
+		// An event or an option is not valid. Nothing was sent.
+		log.Print(err)
+	default:
+		log.Printf("stored %d events", result.Stored)
+	}
 }

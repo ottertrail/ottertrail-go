@@ -2,7 +2,7 @@
 
 The Go SDK for [Ottertrail](https://ottertrail.dev), web analytics and error tracking.
 
-Version 0.1 signs the ID of a signed-in user on your server, so that Ottertrail can trust that the ID came from you. The documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/ottertrail/ottertrail-go).
+It signs the ID of a signed-in user on your server, so that Ottertrail can trust that the ID came from you. It also sends events of signed-in users from your server. The documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/ottertrail/ottertrail-go).
 
 ## Install
 
@@ -142,6 +142,110 @@ Each error wraps one of these values. Test them with `errors.Is`:
 - `ErrInvalidSecretKey`: the key is not `sk_` followed by 64 lower-case hex characters.
 
 The ID is checked before the key. An error never contains the secret key.
+
+## Send events from your server
+
+`Track` sends events of signed-in users from your server, such as a payment or a cancelled subscription. Use it for what happens on your server, or for what a page must not be able to fake.
+
+1. Set `OTTERTRAIL_SECRET_KEY` to the project's secret key, as in the [quick start](#quick-start).
+2. Set `OTTERTRAIL_HOST` to the address where your instance's dashboard opens:
+
+   ```sh
+   export OTTERTRAIL_HOST=https://your-instance.ottertrail.app
+   ```
+
+3. Send the event:
+
+   ```go
+   result, err := ottertrail.Track(ctx, []ottertrail.Event{{
+   	Name:       "subscription_started",
+   	UserID:     user.ID,
+   	Path:       "/checkout",
+   	Properties: map[string]any{"plan": "team", "seats": 5},
+   }}, ottertrail.Options{Release: "api@2.3.0"})
+   if err != nil {
+   	log.Print(err)
+   }
+   ```
+
+`Track` sends 1 to 50 events in one request. It waits for the answer and returns a `Result`:
+
+- `Stored`: the events that the instance stored.
+- `TooOld`: the events that were more than 24 hours old. They are not stored.
+- `Ignored`: the events that the instance did not store because of its plan, for example above the plan's events for the month.
+
+The events show in the project's Users and on each user's page, in Retention, and in Custom events. They do not show in Web analytics: they have no visitor, so they are not in its figures, lists, or filters. They are not goals or funnel steps.
+
+### Events
+
+```go
+type Event struct {
+	Name       string
+	UserID     string
+	Properties map[string]any
+	Path       string
+	OccurredAt time.Time
+	ID         string
+}
+```
+
+- `Name` is required: 1 to 200 characters, without control characters. You cannot use the tracker's own names: `pageview`, `engagement`, `experiment`, `error`, `outbound_link`, `file_download`, `not_found`, and `vitals`.
+- `UserID` is required: the same ID that the tracker sends for the user. It is trimmed as `SignUserID` trims it. Then it must be 1 to 200 characters on one line. It needs no signature. For an integer ID, send its decimal text, such as `strconv.FormatInt(id, 10)`.
+- `Properties` is optional: at most 30. Each name has 1 to 100 characters. Each value is a string of at most 500 characters, a number, a `bool`, or `nil`. All of them together must be at most 8 KB as JSON.
+- `Path` is optional, such as `/checkout`. It starts with one `/` and has at most 2,048 characters. The instance keeps only the path: it removes a query or a fragment.
+- `OccurredAt` is optional. The zero time means now. The instance does not store an event that is more than 24 hours old. It refuses an event that is more than 5 minutes in the future.
+- `ID` is optional: a UUID. Empty means a new random UUID. The instance stores each ID once. If you call `Track` again for the same event, set the same `ID`.
+
+### Options
+
+```go
+type Options struct {
+	Host        string
+	SecretKey   string
+	Environment string
+	Release     string
+	Timeout     time.Duration
+}
+```
+
+Every option is optional.
+
+- `Host`: the address where your instance's dashboard opens, such as `https://your-instance.ottertrail.app`. The default is `OTTERTRAIL_HOST`. It must use `https://`. `http://` works only for `localhost`, `127.0.0.1`, and `[::1]`.
+- `SecretKey`: the project's secret key. The default is `OTTERTRAIL_SECRET_KEY`.
+- `Environment`: 1 to 64 letters, digits, `.`, `_`, or `-`, starting with a letter or a digit. Empty means `production`.
+- `Release`: your server's release, such as `api@2.3.0`. At most 200 characters, without spaces or control characters.
+- `Timeout`: the limit for each attempt. The default is 10 seconds.
+
+### Retries
+
+`Track` sends the request again after a network error, a timeout, or an answer of 429 or 503. It tries at most 3 times. Between tries, it waits as long as the instance's `Retry-After` header says, up to 30 seconds. Without that header, it waits 1 second, then 2 seconds. Each try sends the same events with the same IDs, so the instance stores each event once.
+
+`Track` stops when its context ends. Give it a context with a deadline if your code must not wait that long.
+
+### Track errors
+
+`Track` checks the events and the options before it sends anything. If one is wrong, it sends nothing and returns an error that wraps one of these values. Test them with `errors.Is`:
+
+- `ErrInvalidEvent`: there are no events or more than 50, or an event has a field that is not valid. The message names the event, such as `events[2]`.
+- `ErrInvalidUserID`: an event's user ID is not valid.
+- `ErrNoHost`: `Options.Host` and `OTTERTRAIL_HOST` are both empty.
+- `ErrInvalidOptions`: the host, the environment, the release, or the timeout is not valid.
+- `ErrNoSecretKey` and `ErrInvalidSecretKey`: the secret key is missing or not valid.
+
+When the instance refuses the events, or the last try fails, the error is an `*ottertrail.Error`:
+
+```go
+var trackErr *ottertrail.Error
+if errors.As(err, &trackErr) {
+	log.Print(trackErr.StatusCode, trackErr.Code, trackErr.Message)
+}
+```
+
+- `StatusCode`: the HTTP status, such as 400. It is 0 when no answer came, for example after a network error or a timeout. Then `Err` holds the cause.
+- `Code`: the instance's error code, such as `bad_event` (an event that the instance refuses), `unknown_key` (no project has the key), `too_many`, or `unavailable`.
+- `Message`: the instance's message, which says what is wrong.
+
+An error never contains the secret key.
 
 ## Go versions
 

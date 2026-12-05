@@ -325,7 +325,10 @@ func checkNotShown(t *testing.T, err error, secretKey string) {
 }
 
 func TestErrorsAreDistinct(t *testing.T) {
-	sentinels := []error{ottertrail.ErrInvalidUserID, ottertrail.ErrNoSecretKey, ottertrail.ErrInvalidSecretKey}
+	sentinels := []error{
+		ottertrail.ErrInvalidUserID, ottertrail.ErrNoSecretKey, ottertrail.ErrInvalidSecretKey,
+		ottertrail.ErrInvalidEvent, ottertrail.ErrNoHost, ottertrail.ErrInvalidOptions,
+	}
 	for i, a := range sentinels {
 		for j, b := range sentinels {
 			if (i == j) != errors.Is(a, b) {

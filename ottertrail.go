@@ -1,12 +1,15 @@
 // Package ottertrail is the Go SDK for Ottertrail, web analytics and error
 // tracking.
 //
-// Version 0.1 signs the ID of a signed-in user on your server, so that
+// [SignUserID] signs the ID of a signed-in user on your server, so that
 // Ottertrail can trust that the ID came from you. Put the ID and its signature
 // on the tracker's script tag, in data-user-id and data-user-signature.
 //
-// The project's secret key makes the signatures. Keep it on the server: anyone
-// who has it can send events with any user ID.
+// [Track] sends events of signed-in users from your server, such as a payment
+// or a cancelled subscription.
+//
+// Both use the project's secret key. Keep it on the server: anyone who has it
+// can send events with any user ID.
 package ottertrail
 
 import (
@@ -29,8 +32,9 @@ const (
 	maxUserID = 200
 )
 
-// The errors of [SignUserID] and [SignUserIDWithKey] wrap one of these. Test
-// them with [errors.Is]. No error contains the secret key.
+// The errors of [SignUserID] and [SignUserIDWithKey] wrap one of these, and so
+// do the errors of [Track] about its arguments. Test them with [errors.Is]. No
+// error contains the secret key.
 var (
 	// ErrInvalidUserID means that the user ID is not valid UTF-8, is empty or
 	// longer than 200 UTF-16 code units after trimming, or contains a control
@@ -38,7 +42,8 @@ var (
 	ErrInvalidUserID = errors.New("ottertrail: the user ID is not valid")
 
 	// ErrNoSecretKey means that OTTERTRAIL_SECRET_KEY is not set or is empty,
-	// or that the key passed to [SignUserIDWithKey] is empty.
+	// or that the key passed to [SignUserIDWithKey] is empty. For [Track], it
+	// means that both Options.SecretKey and OTTERTRAIL_SECRET_KEY are empty.
 	ErrNoSecretKey = errors.New("ottertrail: no secret key")
 
 	// ErrInvalidSecretKey means that the secret key is not sk_ followed by 64
@@ -93,24 +98,33 @@ func SignUserIDWithKey(userID, secretKey string) (string, error) {
 // cleanUserID returns the text that the tracker sends for userID, which is the
 // text that the instance checks the signature against.
 func cleanUserID(userID string) (string, error) {
+	id, problem := trimUserID(userID)
+	if problem != "" {
+		return "", fmt.Errorf("%w: %s", ErrInvalidUserID, problem)
+	}
+	return id, nil
+}
+
+// trimUserID returns the cleaned ID, or what is wrong with userID.
+func trimUserID(userID string) (id, problem string) {
 	// A valid UTF-8 string has no surrogates, so this also refuses what
 	// JavaScript calls unpaired surrogates.
 	if !utf8.ValidString(userID) {
-		return "", fmt.Errorf("%w: it is not valid UTF-8", ErrInvalidUserID)
+		return "", "it is not valid UTF-8"
 	}
-	id := strings.TrimFunc(userID, isTrimmed)
+	id = strings.TrimFunc(userID, isTrimmed)
 	length, control := 0, false
 	for _, r := range id {
 		length += utf16.RuneLen(r)
 		control = control || unicode.Is(unicode.Cc, r)
 	}
 	if length == 0 || length > maxUserID {
-		return "", fmt.Errorf("%w: it must be 1 to %d characters after trimming", ErrInvalidUserID, maxUserID)
+		return "", fmt.Sprintf("it must be 1 to %d characters after trimming", maxUserID)
 	}
 	if control {
-		return "", fmt.Errorf("%w: it must not contain control characters", ErrInvalidUserID)
+		return "", "it must not contain control characters"
 	}
-	return id, nil
+	return id, ""
 }
 
 // isTrimmed reports whether JavaScript's String.prototype.trim removes r: the
@@ -126,13 +140,20 @@ func isTrimmed(r rune) bool {
 }
 
 func sign(id, secretKey string) (string, error) {
-	// The message never includes the key: it is a secret.
-	if !isSecretKey(secretKey) {
-		return "", fmt.Errorf("%w: use the project's secret key, sk_ followed by 64 lower-case hex characters", ErrInvalidSecretKey)
+	if err := checkSecretKey(secretKey); err != nil {
+		return "", err
 	}
 	mac := hmac.New(sha256.New, []byte(secretKey))
 	mac.Write([]byte(id))
 	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+func checkSecretKey(secretKey string) error {
+	// The message never includes the key: it is a secret.
+	if !isSecretKey(secretKey) {
+		return fmt.Errorf("%w: use the project's secret key, sk_ followed by 64 lower-case hex characters", ErrInvalidSecretKey)
+	}
+	return nil
 }
 
 // isSecretKey reports whether secretKey matches ^sk_[0-9a-f]{64}$.
