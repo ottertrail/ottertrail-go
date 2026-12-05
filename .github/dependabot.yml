@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # The package's own go.mod has no requirements. tools/go.mod pins staticcheck.
+  - package-ecosystem: gomod
+    directory: /tools
+    schedule:
+      interval: weekly
+    allow:
+      # The tool directive marks staticcheck's module as indirect, and Dependabot updates only
+      # direct requirements unless it is told otherwise.
+      - dependency-name: honnef.co/go/tools
+        dependency-type: all

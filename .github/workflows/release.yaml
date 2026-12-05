@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Check and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      module: ${{ steps.version.outputs.module }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: tools/go.sum
+      # Go takes the version from the tag, so the tag must be one that Go accepts: semantic
+      # versioning without build metadata. From v2 on, the module path must end in /v2, /v3, ...
+      - name: Check the tag
+        id: version
+        run: |
+          tag="$GITHUB_REF_NAME"
+          number='(0|[1-9][0-9]*)'
+          identifier='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if ! [[ $tag =~ ^v$number\.$number\.$number(-$identifier(\.$identifier)*)?$ ]]; then
+            echo "::error::The tag $tag is not a version such as v1.2.3 or v1.2.3-beta.1."
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          module=$(go list -m)
+          base="$module"
+          if [[ $module =~ /v[0-9]+$ ]]; then
+            base="${module%/v*}"
+          fi
+          case "$major" in
+            0 | 1) expected="$base" ;;
+            *) expected="$base/v$major" ;;
+          esac
+          if [ "$module" != "$expected" ]; then
+            echo "::error::The tag $tag needs the module path $expected, but go.mod has $module."
+            exit 1
+          fi
+          echo "module=$module" >> "$GITHUB_OUTPUT"
+          case "$tag" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Check the formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Run gofmt -w on these files: $unformatted"
+            exit 1
+          fi
+      - run: go mod tidy -diff && go -C tools mod tidy -diff
+      - run: go vet ./...
+      - run: go tool -modfile=tools/go.mod staticcheck ./...
+      - run: go test ./...
+      - run: go build ./...
+
+  github:
+    name: GitHub release
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # A release that exists already, from a run that failed after this step, is kept.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.test.outputs.prerelease }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::notice::The release $GITHUB_REF_NAME exists already, so it is kept."
+          elif [ "$PRERELEASE" = "true" ]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          fi
+
+  proxy:
+    name: Go module proxy
+    needs: [test, github]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.x"
+          cache: false
+      # Go has no registry to publish to. Asking the proxy for the version makes it fetch the
+      # tag from GitHub and keep it, and pkg.go.dev then shows it. The proxy can be slow to
+      # answer for a new tag, so it is asked a few times.
+      - name: Ask the proxy for the version
+        env:
+          MODULE: ${{ needs.test.outputs.module }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if GOPROXY=https://proxy.golang.org go list -m "$MODULE@$GITHUB_REF_NAME"; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed."
+            sleep 30
+          done
+          echo "::error::proxy.golang.org did not return $MODULE@$GITHUB_REF_NAME."
+          exit 1
