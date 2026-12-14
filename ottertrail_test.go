@@ -328,6 +328,7 @@ func TestErrorsAreDistinct(t *testing.T) {
 	sentinels := []error{
 		ottertrail.ErrInvalidUserID, ottertrail.ErrNoSecretKey, ottertrail.ErrInvalidSecretKey,
 		ottertrail.ErrInvalidEvent, ottertrail.ErrNoHost, ottertrail.ErrInvalidOptions,
+		ottertrail.ErrNoAPIKey, ottertrail.ErrInvalidAPIKey, ottertrail.ErrInvalidArgument,
 	}
 	for i, a := range sentinels {
 		for j, b := range sentinels {

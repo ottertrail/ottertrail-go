@@ -30,10 +30,13 @@ type instance struct {
 
 type recorded struct {
 	at     time.Time
+	method string
 	header http.Header
 	path   string
-	query  string
-	body   []byte
+	// rawPath is the path as it was sent, with its escapes.
+	rawPath string
+	query   string
+	body    []byte
 }
 
 type answer struct {
@@ -52,7 +55,7 @@ func newInstance(t *testing.T, answers ...answer) *instance {
 	in.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		in.mu.Lock()
-		in.requests = append(in.requests, recorded{time.Now(), r.Header.Clone(), r.URL.Path, r.URL.RawQuery, body})
+		in.requests = append(in.requests, recorded{time.Now(), r.Method, r.Header.Clone(), r.URL.Path, r.URL.EscapedPath(), r.URL.RawQuery, body})
 		a := in.answers[min(len(in.requests), len(in.answers))-1]
 		in.mu.Unlock()
 		if a.hang {

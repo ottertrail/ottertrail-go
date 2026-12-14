@@ -21,6 +21,23 @@ go test -run '^$' -fuzz FuzzSignUserIDWithKey -fuzztime 2m
 
 It saves an input that fails in `testdata/fuzz/`. Commit that file with the fix.
 
+## The API client
+
+`api.go` has one method of `Client` for each operation of the API. `go run ./internal/apigen` generates it from `testdata/openapi.json`, a copy of the API's OpenAPI file. Never change `api.go` by hand. Change the generator, or the copy of the OpenAPI file, then make `api.go` again:
+
+```sh
+curl -fsSL https://ottertrail.dev/openapi.json -o testdata/openapi.json   # the newest version of the API
+go generate ./...                                                          # writes api.go again
+go test ./...
+```
+
+Two tests keep the client in step with the OpenAPI file:
+
+- `TestAPIGoIsCurrent` fails when `api.go` is not what the generator makes of `testdata/openapi.json`.
+- `TestEveryOperationHasAMethod` calls each method against a test server. It checks the HTTP method and the path of each operation. It also fails when a method names an operation that the file does not have.
+
+Generated code is easier to keep in step with 76 operations than code written by hand. The code that sends requests, `client.go`, is written by hand.
+
 ## Commits
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), for example `feat: add Track` or `fix: trim tabs in user IDs`.

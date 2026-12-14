@@ -2,9 +2,11 @@ package ottertrail_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -65,5 +67,45 @@ func ExampleTrack() {
 		log.Print(err)
 	default:
 		log.Printf("stored %d events", result.Stored)
+	}
+}
+
+// NewClient reads the instance's address from OTTERTRAIL_HOST, and the API key
+// from OTTERTRAIL_API_KEY.
+func ExampleClient() {
+	client, err := ottertrail.NewClient(ottertrail.ClientOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+
+	answer, err := client.ListProjects(ctx, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	// Decode the fields that you need. Other fields are ignored.
+	var list struct {
+		Projects []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(answer, &list); err != nil {
+		log.Fatal(err)
+	}
+
+	for _, project := range list.Projects {
+		report, err := client.WebAnalytics(ctx, project.ID, url.Values{"period": {"30d"}, "country": {"MY"}})
+		var apiErr *ottertrail.APIError
+		switch {
+		case errors.As(err, &apiErr):
+			// The instance refused the request.
+			log.Printf("Ottertrail: %d %s: %s", apiErr.StatusCode, apiErr.Code, apiErr.Message)
+		case err != nil:
+			// A network error, a time-out, or an argument that is not valid.
+			log.Print(err)
+		default:
+			log.Printf("%s: %s", project.Name, report)
+		}
 	}
 }

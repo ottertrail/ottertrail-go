@@ -68,11 +68,12 @@ var (
 	// an event has a field that the instance refuses, apart from the user ID.
 	ErrInvalidEvent = errors.New("ottertrail: the event is not valid")
 
-	// ErrNoHost means that both Options.Host and OTTERTRAIL_HOST are empty.
+	// ErrNoHost means that both Options.Host and OTTERTRAIL_HOST are empty,
+	// or, for [NewClient], both ClientOptions.Host and OTTERTRAIL_HOST.
 	ErrNoHost = errors.New("ottertrail: no host")
 
 	// ErrInvalidOptions means that the host, the environment, the release, or
-	// the time-out in [Options] is not valid.
+	// the time-out in [Options] or [ClientOptions] is not valid.
 	ErrInvalidOptions = errors.New("ottertrail: the options are not valid")
 )
 
@@ -249,17 +250,27 @@ func Track(ctx context.Context, events []Event, opts Options) (Result, error) {
 		if !retried || attempt == attempts || ctx.Err() != nil {
 			return Result{}, err
 		}
-		wait := time.Duration(attempt) * second
-		if retryAfter >= 0 {
-			wait = time.Duration(retryAfter) * second
+		if err := pause(ctx, attempt, retryAfter); err != nil {
+			return Result{}, &Error{Err: err}
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return Result{}, &Error{Err: ctx.Err()}
-		case <-timer.C:
-		}
+	}
+}
+
+// pause waits after a failed attempt: retryAfter seconds when the answer had
+// Retry-After, or else 1 second after the first attempt and 2 after the
+// second. It returns the context's error when ctx ends first.
+func pause(ctx context.Context, attempt, retryAfter int) error {
+	wait := time.Duration(attempt) * second
+	if retryAfter >= 0 {
+		wait = time.Duration(retryAfter) * second
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -313,16 +324,9 @@ func parseRetryAfter(header string) int {
 
 // check returns the endpoint, the secret key, and the time-out of each attempt.
 func (opts Options) check() (endpoint, secretKey string, timeout time.Duration, err error) {
-	host, hostName := opts.Host, "Options.Host"
-	if host == "" {
-		host, hostName = os.Getenv(hostVariable), hostVariable
-	}
-	if host == "" {
-		return "", "", 0, fmt.Errorf("%w: set %s, or pass Options.Host, to the address where the instance's dashboard opens, such as https://name.ottertrail.app", ErrNoHost, hostVariable)
-	}
-	origin, problem := parseOrigin(host)
-	if problem != "" {
-		return "", "", 0, fmt.Errorf("%w: %s %s. Use the address where the instance's dashboard opens, such as https://name.ottertrail.app", ErrInvalidOptions, hostName, problem)
+	origin, err := instanceOrigin(opts.Host, "Options.Host")
+	if err != nil {
+		return "", "", 0, err
 	}
 
 	secretKey = opts.SecretKey
@@ -350,6 +354,23 @@ func (opts Options) check() (endpoint, secretKey string, timeout time.Duration, 
 		timeout = defaultTimeout
 	}
 	return origin + trackPath, secretKey, timeout, nil
+}
+
+// instanceOrigin returns the origin of host, or of OTTERTRAIL_HOST when host
+// is empty. option names the field of host in the errors.
+func instanceOrigin(host, option string) (string, error) {
+	name := option
+	if host == "" {
+		host, name = os.Getenv(hostVariable), hostVariable
+	}
+	if host == "" {
+		return "", fmt.Errorf("%w: set %s, or pass %s, to the address where the instance's dashboard opens, such as https://name.ottertrail.app", ErrNoHost, hostVariable, option)
+	}
+	origin, problem := parseOrigin(host)
+	if problem != "" {
+		return "", fmt.Errorf("%w: %s %s. Use the address where the instance's dashboard opens, such as https://name.ottertrail.app", ErrInvalidOptions, name, problem)
+	}
+	return origin, nil
 }
 
 // parseOrigin returns the origin of an instance's address, or what is wrong

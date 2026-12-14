@@ -10,6 +10,9 @@
 //
 // Both use the project's secret key. Keep it on the server: anyone who has it
 // can send events with any user ID.
+//
+// [Client] reads and changes the instance's data through its API, at /api/v1,
+// with a person's API key. It has one method for each operation of the API.
 package ottertrail
 
 import (
@@ -159,11 +162,16 @@ func checkSecretKey(secretKey string) error {
 // isSecretKey reports whether secretKey matches ^sk_[0-9a-f]{64}$.
 func isSecretKey(secretKey string) bool {
 	hexPart, found := strings.CutPrefix(secretKey, secretKeyPrefix)
-	if !found || len(hexPart) != 64 {
+	return found && isLowerHex(hexPart, 64)
+}
+
+// isLowerHex reports whether text is length lower-case hex characters.
+func isLowerHex(text string, length int) bool {
+	if len(text) != length {
 		return false
 	}
-	for i := range len(hexPart) {
-		c := hexPart[i]
+	for i := range len(text) {
+		c := text[i]
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}

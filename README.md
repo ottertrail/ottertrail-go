@@ -2,7 +2,7 @@
 
 The Go SDK for [Ottertrail](https://ottertrail.dev), web analytics and error tracking.
 
-It signs the ID of a signed-in user on your server, so that Ottertrail can trust that the ID came from you. It also sends events of signed-in users from your server. The documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/ottertrail/ottertrail-go).
+It signs the ID of a signed-in user on your server, so that Ottertrail can trust that the ID came from you. It also sends events of signed-in users from your server. Its `Client` reads and changes your instance's data through the [API](#read-and-change-data-with-the-api). The documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/ottertrail/ottertrail-go).
 
 ## Install
 
@@ -246,6 +246,120 @@ if errors.As(err, &trackErr) {
 - `Message`: the instance's message, which says what is wrong.
 
 An error never contains the secret key.
+
+## Read and change data with the API
+
+`Client` calls the API of your instance, at `/api/v1`, with a person's API key. It has one method for each operation of the [API reference](https://ottertrail.dev/docs/api).
+
+1. In Ottertrail, open the account's menu at the bottom of the rail, then **API keys**. Press **Create key**. Choose **Read only**, or **Read and write** if your code changes data. Copy the key.
+2. Set `OTTERTRAIL_API_KEY` to the key, and `OTTERTRAIL_HOST` to the address where your instance's dashboard opens. Keep the key out of source control:
+
+   ```sh
+   export OTTERTRAIL_API_KEY=otk_...
+   export OTTERTRAIL_HOST=https://your-instance.ottertrail.app
+   ```
+
+3. List the projects, then read Web analytics of one project for the last 30 days:
+
+   ```go
+   client, err := ottertrail.NewClient(ottertrail.ClientOptions{})
+   if err != nil {
+   	log.Fatal(err)
+   }
+   answer, err := client.ListProjects(ctx, nil)
+   if err != nil {
+   	log.Fatal(err)
+   }
+   var list struct {
+   	Projects []struct {
+   		ID   string `json:"id"`
+   		Name string `json:"name"`
+   	} `json:"projects"`
+   }
+   if err := json.Unmarshal(answer, &list); err != nil {
+   	log.Fatal(err)
+   }
+
+   report, err := client.WebAnalytics(ctx, list.Projects[0].ID, url.Values{"period": {"30d"}})
+   if err != nil {
+   	log.Fatal(err)
+   }
+   var summary struct {
+   	Current struct {
+   		Visitors int `json:"visitors"`
+   	} `json:"current"`
+   }
+   if err := json.Unmarshal(report, &summary); err != nil {
+   	log.Fatal(err)
+   }
+   log.Printf("%s: %d visitors", list.Projects[0].Name, summary.Current.Visitors)
+   ```
+
+### The client
+
+```go
+func NewClient(opts ClientOptions) (*Client, error)
+
+type ClientOptions struct {
+	Host    string
+	APIKey  string
+	Timeout time.Duration
+}
+```
+
+- `Host`: the address where your instance's dashboard opens. The default is `OTTERTRAIL_HOST`. It follows the same rules as the `Host` of `Track`.
+- `APIKey`: a person's API key. The default is `OTTERTRAIL_API_KEY`. It is `otk_` followed by 64 lower-case hex characters.
+- `Timeout`: the limit for each attempt. The default is 10 seconds.
+
+`NewClient` checks the host and the key before any request. Its errors wrap `ErrNoHost`, `ErrInvalidOptions`, `ErrNoAPIKey`, or `ErrInvalidAPIKey`. A `Client` is safe for concurrent use.
+
+### Methods
+
+Each method has the name of its operation in Go's style. For example, the operation `list_projects` is `ListProjects`, and `ping_url` is `PingURL`. Each method's documentation links to its page of the API reference.
+
+- The first argument is a `context.Context`.
+- The path's arguments come next, in the path's order, as strings. For example, `client.Trace(ctx, projectID, traceID, nil)`.
+- A GET method then takes the query as `url.Values`. Pass `nil` for an empty query. Repeat a value for a filter with a list, as `url.Values{"country": {"MY", "SG"}}`.
+- A POST, PUT, or PATCH method then takes the body as `any`. The client sends it as JSON. Pass a map, a struct with `json` tags, or a `json.RawMessage`. A `nil` body is sent as `{}`.
+
+A method returns the answer as `json.RawMessage`. Decode it with `json.Unmarshal` into a type of your own. A new version of the instance can add fields to an answer. `json.Unmarshal` ignores the fields that your type does not have.
+
+A method with an empty path argument, or `.` or `..`, returns an error that wraps `ErrInvalidArgument`. It does not send the request. A body that `encoding/json` cannot encode returns the same error.
+
+### API errors
+
+When the instance refuses the request, the error is an `*ottertrail.APIError`:
+
+```go
+var apiErr *ottertrail.APIError
+if errors.As(err, &apiErr) {
+	log.Print(apiErr.StatusCode, apiErr.Code, apiErr.Message)
+}
+```
+
+- `StatusCode`: the HTTP status, such as 403.
+- `Code`: the instance's error code, such as `invalid_key`, `read_only`, or `too_many_requests`. It is empty when the answer does not have a code, for example an answer from a proxy.
+- `Message`: the instance's message, which says what to correct.
+
+When the request fails before an answer arrives, the error is an `*ottertrail.NetworkError`. This happens after a network error or a time-out. Its `Err` holds the cause. After a time-out, `Err` wraps `context.DeadlineExceeded`.
+
+The client does not follow a redirect. An instance on its own domain answers its `ottertrail.app` address with 307. The `Message` of that error names the new address. Use it as the host.
+
+An error never contains the API key. `fmt` prints a `Client` without the key.
+
+### Retries of the client
+
+A method tries at most 3 times. Between tries, it waits as long as the instance's `Retry-After` header says, up to 30 seconds. Without that header, it waits 1 second, then 2 seconds. A method stops when its context ends.
+
+- GET, PUT, and PATCH try again after a network error, a time-out, or an answer of 429, 502, 503, or 504.
+- POST tries again only after 429. The instance refuses a request with 429 before it changes data.
+
+### Limits
+
+- The answers are JSON as it came. Typed Go models for every answer come in a later version.
+- All of a person's keys share 100 requests an hour on Hobby, and 300 on other plans. Above that, the instance answers 429.
+- A key never deletes data, so the client does not have a method that deletes. Delete data in the dashboard.
+- The client reads answers of up to 32 MiB.
 
 ## Go versions
 
