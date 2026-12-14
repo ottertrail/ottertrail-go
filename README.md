@@ -358,6 +358,7 @@ A method tries at most 3 times. Between tries, it waits as long as the instance'
 
 - The answers are JSON as it came. Typed Go models for every answer come in a later version.
 - All of a person's keys share 100 requests an hour on Hobby, and 300 on other plans. Above that, the instance answers 429.
+- A Read and write key makes at most 30 changes an hour. All API keys of the instance together make at most 100 changes an hour. A change is a POST, PUT, or PATCH request. Above the limit, the instance answers 429 `too_many_requests`.
 - A key never deletes data, so the client does not have a method that deletes. Delete data in the dashboard.
 - The client reads answers of up to 32 MiB.
 
